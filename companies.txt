@@ -1,0 +1,9 @@
+# platform name   (platforms: greenhouse, lever, ashby)
+greenhouse gitlab
+greenhouse groww
+lever meesho
+#lever cred
+#lever paytm
+ashby supabase
+ashby posthog
+ashby deel

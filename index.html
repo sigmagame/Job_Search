@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My Job Search</title>
+<style>
+:root{color-scheme:light dark;--bg:#f4f5fb;--card:#fff;--text:#1c1d29;--line:#dcdee9;--accent:#4f46e5}
+@media(prefers-color-scheme:dark){:root{--bg:#12131a;--card:#1c1e28;--text:#eceef6;--line:#323545;--accent:#8b85ff}}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,sans-serif;background:var(--bg);color:var(--text)}
+main{max-width:860px;margin:auto;padding:16px}
+.panel,article{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
+input,select,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:9px;margin:4px 0}
+input:not([type=file]){width:100%}
+button{cursor:pointer;margin-right:6px}
+button.on{background:var(--accent);border-color:var(--accent);color:var(--card)}
+a{color:var(--accent)}
+article a{font-weight:600;font-size:1.05rem}
+small{display:block;margin:4px 0;opacity:.8}
+.tag{display:inline-block;border:1px solid var(--line);border-radius:99px;padding:1px 9px;margin:4px 4px 0 0;font-size:.8rem}
+</style>
+</head>
+<body>
+<main>
+<h1>My Job Search</h1>
+<div class="panel">
+  <input id="ask" placeholder="Ask: junior remote data analyst, then press Enter">
+  <input id="roles" placeholder="Job titles, separated by commas">
+  <input id="q" placeholder="Company, location or keyword">
+  <select id="level"><option value="">Any experience</option><option value="junior">Junior / Associate (0-2 yrs)</option><option value="mid">Mid (2-5 yrs)</option><option value="senior">Senior / Lead (5+ yrs)</option><option value="unknown">Not stated</option></select>
+  <select id="type"><option value="">Any work type</option><option value="remote">Remote</option><option value="hybrid">Hybrid</option><option value="onsite">Onsite</option><option value="unknown">Not stated</option></select>
+  <select id="view"><option value="">All jobs</option><option value="new">New today</option><option value="saved">Saved</option><option value="applied">Applied</option><option value="hidden">Hidden</option></select>
+  <button id="clear">Clear filters</button>
+  <small>Resume (PDF or TXT, stays in your browser)</small>
+  <input type="file" id="cv" accept=".pdf,.txt">
+  <small id="mine"></small>
+</div>
+<details class="panel"><summary>Big company career sites</summary><p id="big"></p></details>
+<p id="count">Loading…</p>
+<div id="list"></div>
+<p><a href="https://www.adzuna.in" target="_blank" rel="noopener">Jobs by Adzuna</a></p>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const el = (tag, text, cls) => { const e = document.createElement(tag); e.textContent = text || ''; if (cls) e.className = cls; return e; };
+const keyOf = j => j.link.includes('adzuna.') ? j.link.split('?')[0] : j.link;
+let jobs = [], resume = '', marks = {}, limit = 50;
+try { marks = JSON.parse(localStorage.getItem('marks')) || {}; } catch (e) {}
+const inResume = s => new RegExp('(?<![a-z0-9])' + s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![a-z0-9])').test(resume);
+
+function show() {
+  const term = $('q').value.toLowerCase().trim();
+  const roles = $('roles').value.toLowerCase().split(',').map(s => s.trim()).filter(Boolean);
+  const level = $('level').value, type = $('type').value, view = $('view').value;
+  const found = jobs.filter(j => {
+    const mark = marks[keyOf(j)];
+    return (j.title + ' ' + j.company + ' ' + j.location).toLowerCase().includes(term)
+      && (!roles.length || roles.some(r => r.split(/\s+/).every(w => j.title.toLowerCase().includes(w))))
+      && (!level || j.level === level) && (!type || j.type === type)
+      && (view === 'new' ? j.new && mark !== 'hidden' : view ? mark === view : mark !== 'hidden');
+  });
+  found.forEach(j => {
+    const need = (j.skills || '').split(';').filter(Boolean);
+    j.hit = need.filter(inResume);
+    j.miss = need.filter(s => !inResume(s));
+    j.score = need.length ? j.hit.length / need.length : 0;
+  });
+  if (resume) found.sort((a, b) => b.score - a.score || b.hit.length - a.hit.length);
+  $('count').textContent = found.length + ' jobs';
+  const cards = found.slice(0, limit).map(j => {
+    const card = el('article'), a = el('a', j.title);
+    if (j.link.startsWith('https://')) a.href = j.link;
+    a.target = '_blank'; a.rel = 'noopener';
+    card.append(a, el('small', j.company + ' · ' + j.location));
+    [j.new && 'New', j.level !== 'unknown' && j.level, j.years && j.years + '+ yrs', j.type !== 'unknown' && j.type, j.fit]
+      .filter(Boolean).forEach(t => card.append(el('span', t, 'tag')));
+    if (resume) card.append(el('small', 'Matched: ' + (j.hit.join(', ') || 'none') + ' | Not found: ' + (j.miss.join(', ') || 'none')));
+    card.append(el('br'));
+    ['saved', 'applied', 'hidden'].forEach(state => {
+      const b = el('button', state, marks[keyOf(j)] === state ? 'on' : '');
+      b.onclick = () => {
+        if (marks[keyOf(j)] === state) delete marks[keyOf(j)]; else marks[keyOf(j)] = state;
+        try { localStorage.setItem('marks', JSON.stringify(marks)); } catch (e) {}
+        show();
+      };
+      card.append(b);
+    });
+    return card;
+  });
+  if (found.length > limit) {
+    const more = el('button', 'Show more');
+    more.onclick = () => { limit += 50; show(); };
+    cards.push(more);
+  }
+  $('list').replaceChildren(...cards);
+}
+
+// Simple rule-based assistant: turns a phrase into filters
+$('ask').addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return;
+  let t = ' ' + e.target.value.toLowerCase() + ' ';
+  const take = (re, id, value) => { if (re.test(t)) { $(id).value = value; t = t.replace(re, ' '); } };
+  $('level').value = $('type').value = '';
+  take(/\b(junior|associate|fresher|intern|entry[ -]level)\b/g, 'level', 'junior');
+  take(/\bmid([ -]level)?\b/g, 'level', 'mid');
+  take(/\b(senior|lead)\b/g, 'level', 'senior');
+  take(/\bremote\b/g, 'type', 'remote');
+  take(/\bhybrid\b/g, 'type', 'hybrid');
+  take(/\bon[ -]?site\b/g, 'type', 'onsite');
+  $('roles').value = t.replace(/\b(jobs?|roles?|openings?|position|show|me|find|i|want|a|an|for)\b/g, ' ').replace(/\s+/g, ' ').trim();
+  limit = 50; bigLinks(); show();
+});
+
+const BIG = [
+  ['Google', 'https://www.google.com/about/careers/applications/jobs/results/?location=India&q='],
+  ['Amazon', 'https://www.amazon.jobs/en/search?loc_query=India&base_query='],
+  ['Meta', 'https://www.metacareers.com/jobs?q='],
+  ['Apple', 'https://jobs.apple.com/en-in/search?location=india-INDC&search='],
+  ['Microsoft', 'https://careers.microsoft.com/'], ['Netflix', 'https://explore.jobs.netflix.net/careers'],
+  ['HCLTech', 'https://www.hcltech.com/careers'], ['LTM', 'https://careers.ltimindtree.com/'],
+  ['TCS', 'https://www.tcs.com/careers'], ['Infosys', 'https://www.infosys.com/careers.html'],
+  ['Wipro', 'https://careers.wipro.com/']
+];
+function bigLinks() {
+  const role = encodeURIComponent($('roles').value.split(',')[0].trim());
+  $('big').replaceChildren(...BIG.flatMap(([name, url]) => {
+    const a = el('a', name);
+    a.href = url.endsWith('=') ? url + role : url;
+    a.target = '_blank'; a.rel = 'noopener';
+    return [a, ' \u00a0 '];
+  }));
+}
+
+['q', 'roles'].forEach(id => $(id).addEventListener('input', () => { limit = 50; bigLinks(); show(); }));
+['level', 'type', 'view'].forEach(id => $(id).addEventListener('change', () => { limit = 50; show(); }));
+$('clear').onclick = () => { ['ask', 'roles', 'q', 'level', 'type', 'view'].forEach(id => $(id).value = ''); limit = 50; bigLinks(); show(); };
+
+$('cv').addEventListener('change', async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  try {
+    let text = '';
+    if (file.name.toLowerCase().endsWith('.pdf')) {
+      pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+      const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer(), isEvalSupported: false }).promise;
+      for (let n = 1; n <= pdf.numPages; n++) {
+        const c = await (await pdf.getPage(n)).getTextContent();
+        text += c.items.map(i => i.str).join(' ') + ' ';
+      }
+    } else text = await file.text();
+    resume = text.toLowerCase();
+    $('mine').textContent = text.trim() ? 'Resume read. Best matches are first.' : 'No text found. Use a text PDF, not a scan.';
+    show();
+  } catch (err) { $('mine').textContent = 'Could not read that file.'; }
+});
+
+bigLinks();
+Papa.parse('jobs.csv', {
+  download: true, header: true, skipEmptyLines: true,
+  complete: r => { jobs = r.data; show(); },
+  error: () => { $('count').textContent = 'No jobs file yet. Run job_finder.py first.'; }
+});
+</script>
+</body>
+</html>
