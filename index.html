@@ -28,7 +28,7 @@ small{display:block;margin:4px 0;opacity:.8}
   <input id="ask" placeholder="Ask: junior remote data analyst, then press Enter">
   <input id="roles" placeholder="Job titles, separated by commas">
   <input id="q" placeholder="Company, location or keyword">
-  <select id="level"><option value="">Any experience</option><option value="junior">Junior / Associate (0-2 yrs)</option><option value="mid">Mid (2-5 yrs)</option><option value="senior">Senior / Lead (5+ yrs)</option><option value="unknown">Not stated</option></select>
+  <select id="level"><option value="">Any experience</option><option value="junior">Junior / Associate (under 2 yrs)</option><option value="mid">Mid (2 to 4 yrs)</option><option value="senior">Senior / Lead (5+ yrs, e.g. 5-7)</option><option value="unknown">Not stated</option></select>
   <select id="type"><option value="">Any work type</option><option value="remote">Remote</option><option value="hybrid">Hybrid</option><option value="onsite">Onsite</option><option value="unknown">Not stated</option></select>
   <select id="view"><option value="">All jobs</option><option value="new">New today</option><option value="saved">Saved</option><option value="applied">Applied</option><option value="hidden">Hidden</option></select>
   <button id="clear">Clear filters</button>
@@ -37,6 +37,8 @@ small{display:block;margin:4px 0;opacity:.8}
   <small id="mine"></small>
 </div>
 <details class="panel"><summary>Big company career sites</summary><p id="big"></p></details>
+<div class="panel" id="stats"></div>
+<div class="panel" id="best" hidden></div>
 <p id="count">Loading…</p>
 <div id="list"></div>
 <p><a href="https://www.adzuna.in" target="_blank" rel="noopener">Jobs by Adzuna</a></p>
@@ -47,8 +49,14 @@ small{display:block;margin:4px 0;opacity:.8}
 const $ = id => document.getElementById(id);
 const el = (tag, text, cls) => { const e = document.createElement(tag); e.textContent = text || ''; if (cls) e.className = cls; return e; };
 const keyOf = j => j.link.includes('adzuna.') ? j.link.split('?')[0] : j.link;
-let jobs = [], resume = '', marks = {}, limit = 50;
+let jobs = [], resume = '', resumeRaw = '', marks = {}, limit = 50;
 try { marks = JSON.parse(localStorage.getItem('marks')) || {}; } catch (e) {}
+// Experience bucket: uses the years in the post first, then the title
+const bucketOf = j => {
+  const y = j.years === '' || j.years === undefined ? null : Number(j.years);
+  if (y !== null) return y < 2 ? 'junior' : y < 5 ? 'mid' : 'senior';
+  return j.level || 'unknown';
+};
 const inResume = s => new RegExp('(?<![a-z0-9])' + s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![a-z0-9])').test(resume);
 
 function show() {
@@ -59,7 +67,7 @@ function show() {
     const mark = marks[keyOf(j)];
     return (j.title + ' ' + j.company + ' ' + j.location).toLowerCase().includes(term)
       && (!roles.length || roles.some(r => r.split(/\s+/).every(w => j.title.toLowerCase().includes(w))))
-      && (!level || j.level === level) && (!type || j.type === type)
+      && (!level || bucketOf(j) === level) && (!type || j.type === type)
       && (view === 'new' ? j.new && mark !== 'hidden' : view ? mark === view : mark !== 'hidden');
   });
   found.forEach(j => {
@@ -70,15 +78,48 @@ function show() {
   });
   if (resume) found.sort((a, b) => b.score - a.score || b.hit.length - a.hit.length);
   $('count').textContent = found.length + ' jobs';
+  // Today's numbers (all jobs, ignoring filters and hidden ones)
+  const fresh = jobs.filter(j => j.new && marks[keyOf(j)] !== 'hidden');
+  const by = {};
+  fresh.forEach(j => by[j.company] = (by[j.company] || 0) + 1);
+  const topCos = Object.entries(by).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([c, n]) => c + ' (' + n + ')').join(', ');
+  $('stats').replaceChildren(el('b', 'Today: '),
+    document.createTextNode(fresh.length + ' new jobs from ' + Object.keys(by).length + ' companies, out of ' + jobs.length + ' total.' + (topCos ? ' Most new: ' + topCos + '.' : '')));
+  // Best fits for the uploaded resume, from the jobs matching your filters
+  const best = resume ? found.filter(j => j.score > 0).slice(0, 5) : [];
+  $('best').hidden = !best.length;
+  $('best').replaceChildren(el('b', 'Best fits for your resume'), ...best.map(j => {
+    const row = el('div'), a = el('a', j.title);
+    if (j.link.startsWith('https://')) a.href = j.link;
+    a.target = '_blank'; a.rel = 'noopener';
+    row.append(a, document.createTextNode(' · ' + j.company + ' · ' + Math.round(j.score * 100) + '% of listed skills found'));
+    return row;
+  }));
   const cards = found.slice(0, limit).map(j => {
     const card = el('article'), a = el('a', j.title);
     if (j.link.startsWith('https://')) a.href = j.link;
     a.target = '_blank'; a.rel = 'noopener';
     card.append(a, el('small', j.company + ' · ' + j.location));
-    [j.new && 'New', j.level !== 'unknown' && j.level, j.years && j.years + '+ yrs', j.type !== 'unknown' && j.type, j.fit]
+    [j.new && 'New', bucketOf(j) !== 'unknown' && bucketOf(j), j.years && 'asks ' + j.years + '+ yrs', j.type !== 'unknown' && j.type, j.fit]
       .filter(Boolean).forEach(t => card.append(el('span', t, 'tag')));
+    if (resume && j.hit.length + j.miss.length) card.append(el('span', Math.round(j.score * 100) + '% match', 'tag'));
     if (resume) card.append(el('small', 'Matched: ' + (j.hit.join(', ') || 'none') + ' | Not found: ' + (j.miss.join(', ') || 'none')));
     card.append(el('br'));
+    if (resumeRaw) {
+      const box = el('small'); box.style.whiteSpace = 'pre-wrap';
+      const ai = el('button', 'AI analysis');
+      ai.onclick = async () => {
+        box.textContent = 'Thinking…'; ai.disabled = true;
+        try {
+          const r = await fetch('/api/analyze', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ resume: resumeRaw, job: j.title + ' at ' + j.company + ' (' + j.location + ')\n' + (j.about || '') }) });
+          const d = await r.json();
+          box.textContent = d.text || d.error || 'No answer.';
+        } catch (e) { box.textContent = 'AI is not available. Start the page with: python ai_server.py'; }
+        ai.disabled = false;
+      };
+      card.append(ai, box);
+    }
     ['saved', 'applied', 'hidden'].forEach(state => {
       const b = el('button', state, marks[keyOf(j)] === state ? 'on' : '');
       b.onclick = () => {
@@ -104,6 +145,8 @@ $('ask').addEventListener('keydown', e => {
   let t = ' ' + e.target.value.toLowerCase() + ' ';
   const take = (re, id, value) => { if (re.test(t)) { $(id).value = value; t = t.replace(re, ' '); } };
   $('level').value = $('type').value = '';
+  const yrs = t.match(/(\d{1,2})\s*\+?\s*(?:-\s*\d{1,2}\s*)?(?:years?|yrs?)/);
+  if (yrs) { $('level').value = +yrs[1] < 2 ? 'junior' : +yrs[1] < 5 ? 'mid' : 'senior'; t = t.replace(yrs[0], ' '); }
   take(/\b(junior|associate|fresher|intern|entry[ -]level)\b/g, 'level', 'junior');
   take(/\bmid([ -]level)?\b/g, 'level', 'mid');
   take(/\b(senior|lead)\b/g, 'level', 'senior');
@@ -151,7 +194,7 @@ $('cv').addEventListener('change', async e => {
         text += c.items.map(i => i.str).join(' ') + ' ';
       }
     } else text = await file.text();
-    resume = text.toLowerCase();
+    resume = text.toLowerCase(); resumeRaw = text;
     $('mine').textContent = text.trim() ? 'Resume read. Best matches are first.' : 'No text found. Use a text PDF, not a scan.';
     show();
   } catch (err) { $('mine').textContent = 'Could not read that file.'; }

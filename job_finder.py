@@ -1,6 +1,6 @@
 """Free job finder. Python 3.8+, no extra packages.  Run: python job_finder.py
 Edit companies.txt to add companies."""
-import csv, html, json, os, re, urllib.parse, urllib.request
+import csv, html, json, os, re, urllib.error, urllib.parse, urllib.request
 
 # Leave empty to collect every role, then filter on the page.
 KEYWORDS = []
@@ -12,8 +12,8 @@ INDIA = r"\b(india|bengaluru|bangalore|hyderabad|pune|chennai|mumbai|delhi|gurga
 OPEN = r"\b(worldwide|anywhere|global|apac|asia)\b"
 
 
-def get(url):
-    req = urllib.request.Request(url, headers={"User-Agent": "job-finder"})
+def get(url, headers=None):
+    req = urllib.request.Request(url, headers={"User-Agent": "job-finder", **(headers or {})})
     with urllib.request.urlopen(req, timeout=30) as r:
         return json.load(r)
 
@@ -97,6 +97,35 @@ def experience(title, text):
     return "unknown", years
 
 
+def jsearch(api_key):
+    """Google for Jobs results (LinkedIn, Indeed, Monster and more) via RapidAPI.
+    Free plan: 200 requests a month, so one request per role per run."""
+    for role in JSEARCH_ROLES:
+        query = urllib.parse.urlencode({"query": role + " jobs in India", "country": "in",
+                                        "date_posted": "week", "num_pages": 1})
+        head = {"X-RapidAPI-Key": api_key, "X-RapidAPI-Host": "jsearch.p.rapidapi.com"}
+        for path in ("search-v2", "search"):  # newer path first, then the older one
+            try:
+                data = get(f"https://jsearch.p.rapidapi.com/{path}?{query}", head).get("data", [])
+                break
+            except urllib.error.HTTPError as e:
+                if e.code != 404:
+                    raise
+        else:
+            raise RuntimeError("JSearch search path not found (404). Check the endpoint name on its RapidAPI page.")
+        if isinstance(data, dict):  # some versions wrap the list
+            data = data.get("jobs") or data.get("results") or []
+        yield from data
+
+
+def about(text):
+    return re.sub(r"\s+", " ", text or "").strip()[:1500]
+
+
+# Each role costs 1 of your 200 free JSearch requests per run, so keep this short.
+JSEARCH_ROLES = ["data analyst"]
+
+
 def main():
     with open("companies.txt", encoding="utf-8-sig") as f:
         companies = [l.split() for l in f if l.strip() and not l.startswith("#")]
@@ -114,7 +143,7 @@ def main():
                 match = fit(location, wtype)
                 if match and (not KEYWORDS or any(k in title.lower() for k in KEYWORDS)):
                     rows.append(["" if link in seen else "NEW", name, title, location,
-                                 match, link, skills_in(text), wtype, *experience(title, text)])
+                                 match, link, skills_in(text), wtype, *experience(title, text), about(text)])
             worked += 1
             print(f"OK      {name}")
         except Exception as e:
@@ -136,19 +165,43 @@ def main():
                              j.get("company", {}).get("display_name", "Not stated"),
                              title, location, "India", link, skills_in(title + " " + text),
                              work_type(location + " " + title, ""),
-                             *experience(title, text)])
+                             *experience(title, text), about(text)])
             worked += 1
             print(f"OK      Adzuna ({len(added)} jobs)")
         except Exception as e:
             print(f"Skipped Adzuna: {e}")
     else:
         print("Adzuna not set up (no ADZUNA_ID / ADZUNA_KEY)")
+    rapid = os.environ.get("RAPIDAPI_KEY")
+    if rapid:
+        try:
+            added = set(r[5] for r in rows)
+            count = 0
+            for j in jsearch(rapid):
+                link = re.sub(r"[?&]utm_[^&]*", "", j.get("job_apply_link") or "")
+                if not link.startswith("https://") or link in added:
+                    continue
+                added.add(link)
+                count += 1
+                title, text = j.get("job_title") or "", j.get("job_description") or ""
+                location = ", ".join(x for x in [j.get("job_city"), j.get("job_state"), j.get("job_country")] if x)
+                if j.get("job_is_remote"):
+                    location += ", Remote"
+                rows.append(["" if link in seen else "NEW", j.get("employer_name") or "Not stated",
+                             title, location, "India", link, skills_in(title + " " + text),
+                             work_type(location, ""), *experience(title, text), about(text)])
+            worked += 1
+            print(f"OK      JSearch ({count} jobs)")
+        except Exception as e:
+            print(f"Skipped JSearch: {e}")
+    else:
+        print("JSearch not set up (no RAPIDAPI_KEY)")
     if not worked:
         raise SystemExit("No company could be read. Old jobs.csv kept.")
     rows.sort(key=lambda r: r[0] != "NEW")
     with open("jobs.csv", "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)
-        w.writerow(["new", "company", "title", "location", "fit", "link", "skills", "type", "level", "years"])
+        w.writerow(["new", "company", "title", "location", "fit", "link", "skills", "type", "level", "years", "about"])
         w.writerows(rows)
     with open("seen.txt", "w", encoding="utf-8") as f:
         f.write("\n".join(sorted(seen | {r[5] for r in rows})))
